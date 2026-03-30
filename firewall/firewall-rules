@@ -1,0 +1,101 @@
+#!/bin/bash
+# =========================
+# Interfaces
+# =========================
+WAN_IF="enp0s3"   # Internet (NAT)
+LAN_IF="enp0s8"   # LAN (Base de données)
+DMZ_IF="enp0s9"   # DMZ (Serveur Web)
+
+# =========================
+# Réseaux
+# =========================
+LAN_NET="192.168.10.0/24"
+DMZ_NET="192.168.100.0/24"
+
+# =========================
+# Machines
+# =========================
+WEB="192.168.100.10"   # Serveur Web (DMZ)
+DB="192.168.10.10"     # Serveur BD (LAN)
+
+# =========================
+# Reset des règles
+# =========================
+iptables -F
+iptables -t nat -F
+iptables -X
+
+# =========================
+# Politiques par défaut
+# =========================
+iptables -P INPUT DROP
+iptables -P FORWARD DROP
+iptables -P OUTPUT ACCEPT
+
+# =========================
+# Autorisations de base
+# =========================
+iptables -A INPUT -i lo -j ACCEPT
+iptables -A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+iptables -A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
+
+# =========================
+# Activation du routage IP
+# =========================
+echo 1 > /proc/sys/net/ipv4/ip_forward
+
+# =========================
+# NAT (LAN + DMZ → Internet)
+# =========================
+iptables -t nat -A POSTROUTING -o $WAN_IF -s $LAN_NET -j MASQUERADE
+iptables -t nat -A POSTROUTING -o $WAN_IF -s $DMZ_NET -j MASQUERADE
+
+# =========================
+# Accès Internet → Web (DMZ)
+# =========================
+# DNAT ports HTTP / HTTPS / 8080
+iptables -t nat -A PREROUTING -i $WAN_IF -p tcp --dport 80   -j DNAT --to-destination $WEB
+iptables -t nat -A PREROUTING -i $WAN_IF -p tcp --dport 443  -j DNAT --to-destination $WEB
+iptables -t nat -A PREROUTING -i $WAN_IF -p tcp --dport 8080 -j DNAT --to-destination $WEB:80
+
+# Autoriser le forwarding WAN → DMZ (Web)
+# Note : le DNAT 8080→80 étant appliqué avant le FORWARD,
+#        la règle dport 80 ci-dessous couvre aussi le cas 8080.
+iptables -A FORWARD -i $WAN_IF -o $DMZ_IF -p tcp -d $WEB --dport 80  -j ACCEPT
+iptables -A FORWARD -i $WAN_IF -o $DMZ_IF -p tcp -d $WEB --dport 443 -j ACCEPT
+
+# =========================
+#  Accès sécurisé BD
+# =========================
+#  Web → BD (MySQL uniquement)
+iptables -A FORWARD -s $WEB -d $DB -p tcp --dport 3306 -j ACCEPT
+
+# Bloquer tout autre accès vers la BD
+iptables -A FORWARD -d $DB -j DROP
+
+# =========================
+#  Restrictions vm-db
+# IMPORTANT : ces règles DROP doivent être placées AVANT
+# les règles ACCEPT génériques du LAN, sinon elles ne sont
+# jamais évaluées (iptables s'arrête à la première correspondance).
+# =========================
+
+# vm-db → Internet
+iptables -A FORWARD -s $DB -o $WAN_IF -j DROP
+
+#  vm-db → DMZ (empêche vm-db d'initier une connexion vers vm-web)
+iptables -A FORWARD -s $DB -o $DMZ_IF -j DROP
+
+#  vm-db → reste du LAN
+iptables -A FORWARD -s $DB -d $LAN_NET -j DROP
+
+# =========================
+# Autorisations génériques
+# LAN (hors vm-db) → Internet
+iptables -A FORWARD -s $LAN_NET -o $WAN_IF -j ACCEPT
+
+# DMZ → Internet (optionnel — pour mises à jour du serveur web)
+iptables -A FORWARD -s $DMZ_NET -o $WAN_IF -j ACCEPT
+
+# Ping autorisé (debug)
+iptables -A FORWARD -p icmp -j ACCEPT

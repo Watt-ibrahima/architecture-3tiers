@@ -1,0 +1,15 @@
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+
+    enp0s3:   # Internet (NAT)
+      dhcp4: true
+
+    enp0s8:   # LAN
+      addresses:
+        - 192.168.10.1/24
+
+    enp0s9:   # DMZ
+      addresses:
+        - 192.168.100.1/24
